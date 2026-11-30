@@ -76,12 +76,14 @@ confidence
 
 Ranking output: (x) Ordered chunks per question  ( ) Relevance scores only
 
-K values: [1, 3, 5, 10________________v]
+K values
+[1, 3, 5, 10________________]
 
-Evaluation name: [Microsoft v2 · ClimRetrieve v1________________]
+Evaluation name
+[Microsoft v2 · ClimRetrieve v1________________]
 
 [Review matched questions]  [Start evaluation]*
-
+:::
 
 ::: callout {for:ranking side:right}
 MAP · MRR · Precision@K · Recall@K

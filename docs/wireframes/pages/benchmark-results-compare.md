@@ -14,12 +14,13 @@ ClimRetrieve v1 · Ranking · Completed 02 Sep 2026, 14:32
 Higher values indicate that relevant chunks were ranked earlier and the result is more accurate against the reference set.
 :::
 
+::: card {#map}
 ### Result
 | MAP | MRR | Precision@5 | Recall@10 |
 |---|---|---|---|
 | 0.742 | 0.833 | 0.780 | 0.910 |
 
-
+:::
 
 ::: callout {for:map side:left}
 primary ranking score
@@ -45,6 +46,7 @@ Select saved runs to compare side by side.
 | Precision@5 | 0.780 | 0.702 | +0.078 |
 
 [Open question-level comparison]  [Save comparison]  [Export CSV]
+:::
 
 ::: callout {for:compare side:right}
 spot meaningful

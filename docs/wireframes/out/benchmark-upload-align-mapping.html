@@ -777,12 +777,16 @@ body.wmd-root {
 </div>
 <div id="benchmark" class="wmd-container-card">
   <h3 class="wmd-h3">Benchmark format</h3>
-  <p class="wmd-paragraph">Reference set: </p>
-  <ul class="wmd-list">
-  <li class="wmd-list-item">16 benchmark questions</li>
-  <li class="wmd-list-item">4 expected question types</li>
-  <li class="wmd-list-item">Ground-truth labels managed by the benchmark owner</li>
-</ul>
+  <div class="wmd-container-form-group">
+  Reference set
+  <select class="wmd-select">
+    <option value="" disabled selected>ClimRetrieve v1</option>
+    <option value="ClimRetrieve v1">ClimRetrieve v1</option>
+    <option value="ClimRetrieve report-level">ClimRetrieve report-level</option>
+    <option value="ClimateFinanceBench">ClimateFinanceBench</option>
+  </select>
+</div>
+  <p class="wmd-paragraph">16 benchmark questions · 4 expected question types · ground-truth labels managed by the benchmark owner</p>
   <button class="wmd-button">Download sample format</button>
 </div>
 <div id="align" class="wmd-container-card">

@@ -11,7 +11,8 @@ Inspect evaluation answers and mark evidence quality.
 
 ClimRetrieve v1 · Ranking
 
-Question [TCFD-01________________v]
+Question
+[TCFD-01________________v]
 - TCFD-01
 - TCFD-02
 - TCFD-03
@@ -24,7 +25,7 @@ Question [TCFD-01________________v]
 **How does the board oversee climate-related risks?**
 
 Reference type: Governance · Expected chunks: 3
-
+:::
 
 ::: callout {for:evaluation side:left}
 choose a saved run

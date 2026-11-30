@@ -24,11 +24,13 @@ Supported ranking fields: query/item ID, report ID, chunk ID, position/rank, opt
 ::: card {#benchmark}
 ### Benchmark format
 
-Reference set: [ClimRetrieve v1________________v]
+Reference set
+[ClimRetrieve v1________________v]
+- ClimRetrieve v1
+- ClimRetrieve report-level
+- ClimateFinanceBench
 
-- 16 benchmark questions
-- 4 expected question types
-- Ground-truth labels managed by the benchmark owner
+16 benchmark questions · 4 expected question types · ground-truth labels managed by the benchmark owner
 
 [Download sample format]
 :::
