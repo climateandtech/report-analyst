@@ -56,4 +56,53 @@ if ! qg_require_ruff; then
 fi
 
 echo "lint-changed: ruff check ${#FILES[@]} file(s)"
-qg_run_ruff check "${FILES[@]}"
+
+# Compare against the merge base, the same point the changed-file list uses.
+MERGE_BASE=""
+if [[ -n "${BASE_REF:-}" ]]; then
+  MERGE_BASE="$(git merge-base "$BASE_REF" HEAD 2>/dev/null)" || MERGE_BASE=""
+fi
+
+# Without a base (e.g. the pre-commit hook), check whole files.
+if [[ -z "$MERGE_BASE" ]]; then
+  qg_run_ruff check "${FILES[@]}"
+  exit $?
+fi
+
+# With a base, fail only on errors the change adds: a file fails when a rule has
+# more findings than in its merge-base version. Counting per rule, not per line,
+# keeps errors that only moved lines from counting as new.
+ruff_concise() { qg_run_ruff check --output-format concise --quiet "$@"; }
+
+FAILED=0
+for f in "${FILES[@]}"; do
+  rc=0
+  head_out="$(ruff_concise "$f")" || rc=$?
+  base_out=""
+  if [[ "$rc" -le 1 ]] && git cat-file -e "$MERGE_BASE:./$f" 2>/dev/null; then
+    base_out="$(git show "$MERGE_BASE:./$f" | ruff_concise --stdin-filename "$f" -)" || rc=$?
+  fi
+  if [[ "$rc" -gt 1 ]]; then
+    echo "lint-changed: ruff failed on $f" >&2
+    FAILED=1
+    continue
+  fi
+
+  # One line per rule with more findings now: "<rule> <before> <now>".
+  added="$(
+    { sed 's/^/B /' <<<"$base_out"; sed 's/^/H /' <<<"$head_out"; } \
+      | awk '$3 != "" { n[$1, $3]++; rules[$3] = 1 }
+             END { for (r in rules) if (n["H", r] > n["B", r]) print r, n["B", r] + 0, n["H", r] }'
+  )"
+  if [[ -n "$added" ]]; then
+    echo "lint-changed: new errors in $f (rule, findings before, findings now):"
+    echo "$added"
+    grep -F -f <(awk '{print ": " $1 " "}' <<<"$added") <<<"$head_out"
+    FAILED=1
+  fi
+done
+
+if [[ "$FAILED" -eq 0 ]]; then
+  echo "lint-changed: no new errors compared with $BASE_REF"
+fi
+exit "$FAILED"
