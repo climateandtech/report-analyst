@@ -20,6 +20,9 @@ report_analyst/temp/*
 # Cursor IDE files
 .cursor/
 
+# MkDocs build output
+/site/
+
 # Coverage and test artifacts
 .coverage
 coverage.xml
@@ -33,6 +36,10 @@ streamlit.diff
 # Database files
 cache.db
 *.db
+
+# Notebook local data (PDFs, ClimRetrieve downloads, eval CSVs)
+notebooks/data/
+notebooks/output/
 
 # Environment and backup files
 .env.backup

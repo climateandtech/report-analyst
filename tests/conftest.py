@@ -33,6 +33,13 @@ for path in [str(project_root), str(parent_dir)]:
     if path not in sys.path:
         sys.path.insert(0, path)
 
+
+@pytest.fixture(scope="session")
+def streamlit_app_path():
+    """Return the Streamlit app path used by AppTest."""
+    return project_root / "report_analyst" / "streamlit_app.py"
+
+
 # Make report_analyst_jobs import optional (ImportError or transitive env/deps failures)
 try:
     from report_analyst_jobs.event_router import EventRouter
@@ -74,6 +81,17 @@ def pytest_configure(config):
     # Register custom markers
     config.addinivalue_line("markers", "postgres: mark test as requiring PostgreSQL")
     config.addinivalue_line("markers", "integration: mark test as integration test")
+    os.environ.setdefault("MPLBACKEND", "Agg")
+
+
+@pytest.fixture(autouse=True)
+def _reset_document_analyzer_singleton():
+    """Keep DocumentAnalyzer from leaking cache/LLM state across tests."""
+    from report_analyst.core.analyzer import DocumentAnalyzer
+
+    DocumentAnalyzer.reset_instance()
+    yield
+    DocumentAnalyzer.reset_instance()
 
 
 # =============================================================================
@@ -136,9 +154,7 @@ def test_db_engine():
 
     # Set up schema once at the start of the test session
     with engine.connect() as conn:
-        conn.execute(
-            text(
-                """
+        conn.execute(text("""
             CREATE TABLE IF NOT EXISTS stored_files (
                 id VARCHAR(36) PRIMARY KEY,
                 filename VARCHAR(255) NOT NULL,
@@ -147,9 +163,7 @@ def test_db_engine():
                 file_size VARCHAR(20),
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
-        """
-            )
-        )
+        """))
         conn.commit()
 
     yield engine
@@ -355,6 +369,7 @@ def mocked_report_analyzer():
     # Cache used during analysis
     report_analyzer.cache_manager = MagicMock()
     report_analyzer.cache_manager.get_analysis.return_value = {}
+    report_analyzer.cache_manager.get_source_annotations.return_value = []
 
     # Mock nested analyzer used by the Streamlit app
     report_analyzer.analyzer = Mock()

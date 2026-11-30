@@ -21,6 +21,8 @@ from pandas.api.types import (
     is_numeric_dtype,
     is_object_dtype,
 )
+from pydantic import ValidationError
+from sqlalchemy.exc import SQLAlchemyError
 from streamlit_card import card
 
 # Add parent directory to path for backend integration
@@ -85,7 +87,7 @@ if str(current_dir) not in sys.path:
 logger.info(f"Added {current_dir} to Python path")
 
 # Keep relative imports
-from report_analyst.core.analyzer import DocumentAnalyzer
+from report_analyst.core.analyzer import DocumentAnalyzer, compute_file_hash
 from report_analyst.core.api_key_manager import APIKeyManager
 from report_analyst.core.dataframe_manager import (
     create_analysis_dataframes,
@@ -97,6 +99,12 @@ from report_analyst.core.llm_models import (
 )
 from report_analyst.core.prompt_manager import PromptManager
 from report_analyst.core.question_loader import get_question_loader
+from report_analyst.core.xbrl.esrs_taxonomy import TaxonomyUnavailableError
+from report_analyst.models.taxonomy import TaxonomyConcept
+from report_analyst.ui.concept_search import current_taxonomy, display_concept_search
+from report_analyst.ui.source_tagging import with_tags
+from report_analyst.ui.xbrl_check import display_xbrl_check
+from report_analyst_enterprise.components.streamlit_component.backend import pdf_viewer
 
 # Load environment variables
 load_dotenv()
@@ -311,7 +319,7 @@ class ReportAnalyzer:
 
 
 def save_uploaded_file(uploaded_file) -> Optional[str]:
-    """Save uploaded file to temp directory or PostgreSQL"""
+    """Save an uploaded PDF to the report upload folder, or to PostgreSQL when that mode is on."""
     try:
         if uploaded_file is None:
             logger.warning("No file was uploaded")
@@ -383,9 +391,10 @@ def save_uploaded_file(uploaded_file) -> Optional[str]:
             except Exception as e:
                 logger.warning(f"PostgreSQL file storage failed: {e!s}, falling back to local")
 
-        # Fallback to local file storage
-        file_path = Path("temp") / uploaded_file.name
-        file_path.parent.mkdir(parents=True, exist_ok=True)
+        # Same folder report history lists, so the PDF survives a container replace.
+        from report_analyst.core.service import get_report_upload_dir
+
+        file_path = get_report_upload_dir() / uploaded_file.name
         with open(file_path, "wb") as f:
             f.write(file_bytes)
         logger.info(f"Successfully saved file: {file_path}")
@@ -477,6 +486,15 @@ def generate_file_key(file_path: str, st) -> str:
         f"tk{st.session_state.new_top_k}_"
         f"m{llm_model}"
     )
+
+
+def _get_pdf_viewer_results(file_path: str, config: Dict[str, Any], results: Dict, cache_manager: Any) -> Dict:
+    """Keep analyzed evidence available across PDF component reruns."""
+    state_key = f"pdf_viewer_results_{generate_file_key(file_path, st)}_{config['question_set']}"
+    results = results or st.session_state.get(state_key) or cache_manager.get_analysis(file_path=file_path, config=config)
+    if results:
+        st.session_state[state_key] = results
+    return results
 
 
 async def analyze_document_and_display(
@@ -922,6 +940,84 @@ def display_analysis_results(analysis_df: pd.DataFrame, chunks_df: pd.DataFrame,
         st.error(f"Error displaying results: {e!s}")
 
 
+SOURCE_CHANGE_ERRORS = {
+    "create": "Could not save this evidence. Select the text and add it again.",
+    # Remove sends the same event each time, and repeats are ignored until a reload.
+    "delete": "Could not remove this evidence. Reload the page and try again.",
+    "delete_tag": "Could not remove this tag. Reload the page and try again.",
+}
+
+
+def _apply_source_change(change: Dict[str, Any], document_id: str, cache_manager: Any, error_slot: Any) -> None:
+    action, annotation = change["action"], change["annotation"]
+    event_key = f"pdf_source_change_{document_id}"
+    event_id = f"{action}:{annotation['id']}"
+    # The component keeps returning its last event, even after a new upload with the same name.
+    if annotation["document_id"] != document_id or st.session_state.get(event_key) == event_id:
+        return
+
+    st.session_state[event_key] = event_id
+    try:
+        if action == "create":
+            cache_manager.save_source_annotation(annotation)
+        elif action == "delete_tag":
+            # For a tag, the event carries the tag's id instead of a source.
+            cache_manager.delete_source_tag(annotation["id"], document_id)
+        else:
+            cache_manager.delete_source_annotation(annotation["id"], document_id)
+    except (SQLAlchemyError, ValidationError):
+        logger.error(f"Could not {action} source annotation {annotation['id']}", exc_info=True)
+        error_slot.error(SOURCE_CHANGE_ERRORS[action])
+    else:
+        st.rerun()
+
+
+def _concepts() -> Dict[str, TaxonomyConcept]:
+    """The ESRS concepts by name, or none when the taxonomy is not set up."""
+    try:
+        return {concept.name: concept for concept in current_taxonomy().concepts}
+    except TaxonomyUnavailableError:
+        return {}
+
+
+def display_pdf_viewer(
+    file_path: str,
+    results: Dict[str, Dict],
+    questions: Dict[str, Dict],
+    cache_manager: Any,
+    raw_chunks: Optional[List[Dict[str, Any]]] = None,
+) -> None:
+    chunks_by_question = {question_id: data.get("chunks", []) for question_id, data in (results or {}).items()}
+    questions_data = {question_id: question.get("text", question_id) for question_id, question in (questions or {}).items()}
+    viewer_key = Path(str(file_path)).stem or "analysis"
+    document_id = compute_file_hash(str(file_path)) if Path(file_path).is_file() else None
+    tags = cache_manager.get_source_tags(document_id) if document_id else []
+    annotations = with_tags(cache_manager.get_source_annotations(document_id), tags, _concepts()) if document_id else []
+
+    with st.expander("PDF Viewer with Chunks", expanded=True):
+        # Above the viewer, where a tall page can't push the message off screen.
+        error_slot = st.empty()
+        try:
+            source_change = pdf_viewer(
+                pdf_path=str(file_path),
+                chunks_data=chunks_by_question,
+                questions_data=questions_data,
+                unmapped_chunks=raw_chunks,
+                document_id=document_id,
+                annotations=annotations,
+                key=f"pdf_viewer_{viewer_key}",
+                height=800,
+            )
+        except Exception as e:
+            logger.error(f"Error rendering PDF viewer: {e!s}", exc_info=True)
+            st.error(f"Error rendering PDF viewer: {e!s}")
+        else:
+            if source_change:
+                _apply_source_change(source_change, document_id, cache_manager, error_slot)
+    display_concept_search(annotations, cache_manager)
+    display_xbrl_check(tags, annotations, viewer_key)
+
+
 def display_consolidated_results(analyzer, question_set, file_path=None, selected_config=None):
     """Display consolidated results for all analyzed documents
 
@@ -1267,6 +1363,7 @@ def display_consolidated_results(analyzer, question_set, file_path=None, selecte
                         # Display results using the existing display function
                         file_key = f"{Path(file_path).stem}_cs{selected_config['config']['chunk_size']}"
                         display_analysis_results(analysis_df, chunks_df, file_key)
+                        display_pdf_viewer(file_path, cached_results, questions, analyzer.cache_manager)
                     else:
                         st.warning("No results found in stored for this configuration")
                 else:
@@ -1400,127 +1497,6 @@ def update_analyzer_parameters():
         st.error(f"Error updating parameters: {e!s}")
 
 
-async def run_analysis(analyzer, file_path, selected_questions, progress_text):
-    """Run analysis and update the UI with progress"""
-    try:
-        # Get current configuration
-        config = {
-            "chunk_size": st.session_state.chunk_size,
-            "chunk_overlap": st.session_state.chunk_overlap,
-            "top_k": st.session_state.top_k,
-            "model": st.session_state.llm_model,
-            "question_set": st.session_state.question_set,
-        }
-        logger.info(f"[ANALYSIS] User triggered analysis for file: {file_path}")
-        logger.info(f"[ANALYSIS] Selected questions: {selected_questions}")
-        if "questions" in st.session_state:
-            logger.info(
-                "[ANALYSIS] Selected question texts: %s",
-                [st.session_state.questions[q]["text"] for q in selected_questions if q in st.session_state.questions],
-            )
-        logger.info(
-            f"[CACHE] Looking up cache for file: {file_path} with config: {config} and questions: {selected_questions}"
-        )
-        # Check if we have cached results first
-        cached_results = analyzer.cache_manager.get_analysis(
-            file_path=file_path,
-            config=config,
-            question_ids=[f"{config['question_set']}_{q}" for q in selected_questions],
-        )
-        if cached_results and not st.session_state.get("force_recompute", False):
-            logger.info(f"[CACHE] Cache HIT for config: {config}")
-            progress_text.success("Found stored results!")
-            st.session_state.results = cached_results
-            logger.info(f"[ANALYSIS] Writing results to session state for file: {file_path}")
-            logger.info(f"[ANALYSIS] Attempting to display results for file: {file_path}")
-            return
-        else:
-            logger.info(f"[CACHE] Cache MISS for config: {config}")
-        # If no cached results or force recompute, run analysis
-        progress_text.info("Starting analysis...")
-
-        # Log the LLM scoring setting
-        llm_scoring_enabled = st.session_state.get("new_llm_scoring", False)
-        progress_text.info(f"LLM scoring: {'Enabled' if llm_scoring_enabled else 'Disabled'}")
-        logger.info(f"Starting analysis with LLM scoring: {llm_scoring_enabled}")
-
-        # Track results
-        all_results = {}
-
-        # Convert selected_questions from full IDs (e.g., "tcfd_1") to just numbers (e.g., 1)
-        question_numbers = []
-        for q_id in selected_questions:
-            # Extract the number part from the question ID
-            parts = q_id.split("_")
-            if len(parts) > 1:
-                try:
-                    question_numbers.append(int(parts[1]))
-                except ValueError:
-                    progress_text.warning(f"Invalid question ID format: {q_id}")
-            else:
-                progress_text.warning(f"Invalid question ID format: {q_id}")
-
-        # Check if we have pre-retrieved chunks (for backend resources)
-        pre_retrieved_chunks = st.session_state.get("backend_chunks")
-
-        # First update the analyzer's process_document method to use progress_text instead of yielding status
-        async for result in analyzer.process_document(
-            file_path=file_path,
-            selected_questions=question_numbers,  # Pass just the numbers
-            use_llm_scoring=st.session_state.get("new_llm_scoring", False),  # Use the checkbox value directly
-            force_recompute=st.session_state.get("force_recompute", False),
-            pre_retrieved_chunks=pre_retrieved_chunks,  # Pass backend chunks if available
-        ):
-            # Handle errors by displaying them but not storing them
-            if "error" in result:
-                if is_api_key_missing_message(result["error"]):
-                    render_api_key_missing_alert(progress_text, result["error"])
-                else:
-                    progress_text.error(f"Error: {result['error']}")
-                continue
-
-            # Handle status updates by displaying them but not storing them
-            if "status" in result:
-                progress_text.info(result["status"])
-                continue
-
-            # Process actual analysis results
-            question_id = result.get("question_id")
-            if not question_id:
-                # Try to construct question_id from question_number
-                question_number = result.get("question_number")
-                if question_number:
-                    question_id = f"{st.session_state.question_set}_{question_number}"
-                else:
-                    # Skip results without question_id or question_number
-                    continue
-
-            progress_text.info(f"Completed analysis for question {question_id}")
-
-            # Store only the actual result data
-            result_data = result.get("result", result)
-            all_results[question_id] = result_data
-
-        # After all questions are processed, get the complete results with chunks
-        final_results = analyzer.cache_manager.get_analysis(
-            file_path=file_path, config=config, question_ids=list(all_results.keys())
-        )
-
-        if not final_results:
-            # If no results from cache, use the ones we just processed
-            final_results = all_results
-
-        # When writing results to session state
-        logger.info(f"[ANALYSIS] Writing results to session state for file: {file_path}")
-        st.session_state.results = final_results
-        logger.info(f"[ANALYSIS] Attempting to display results for file: {file_path}")
-        progress_text.success("Analysis complete!")
-
-    except Exception as e:
-        progress_text.error(f"Error during analysis: {e!s}")
-        logger.error(f"Error during analysis: {e!s}", exc_info=True)
-
-
 def main():
     """Main function for the Streamlit app"""
     try:
@@ -1543,11 +1519,8 @@ def main():
         if "use_llm_scoring" not in st.session_state:
             st.session_state.use_llm_scoring = False  # Default LLM scoring setting
 
-        if "force_recompute" not in st.session_state:
-            st.session_state.force_recompute = False  # Default recompute setting
-
         if "results" not in st.session_state:
-            st.session_state.results = {}  # Initialize empty results
+            st.session_state.results = {"answers": {}}
 
         if "current_file" not in st.session_state:
             st.session_state.current_file = None  # Initialize current file
@@ -3263,10 +3236,10 @@ def main():
                 if use_postgres_storage:
                     st.info("📦 Files will be stored in PostgreSQL database")
                 else:
-                    st.caption("Files will be stored in local temp directory")
+                    st.caption("Files will be stored in the report upload folder")
             else:
                 st.info("PostgreSQL file storage requires a PostgreSQL database. Currently using SQLite.")
-                st.caption("Files are stored in local temp directory")
+                st.caption("Files are stored in the report upload folder")
 
         # Show page-specific content based on navigation
         if nav_page == "Report Analyst":
@@ -3907,6 +3880,20 @@ def main():
 
                     # Don't sync to session state here - only sync when analyze button is clicked
 
+                    is_backend = st.session_state.get("backend_chunks") is not None
+                    backend_uri = st.session_state.get("backend_resource_uri")
+                    if is_backend and backend_uri:
+                        analysis_file_path = backend_uri
+                    else:
+                        analysis_file_path = str(Path(file_path).resolve()) if file_path else file_path
+                    config = {
+                        "chunk_size": st.session_state.new_chunk_size,
+                        "chunk_overlap": st.session_state.new_overlap,
+                        "top_k": st.session_state.new_top_k,
+                        "model": st.session_state.get("new_llm_model", st.session_state.llm_model),
+                        "question_set": st.session_state.new_question_set,
+                    }
+
                     # Analysis button and results
                     col1, col2 = st.columns([2, 1])
                     with col1:
@@ -3914,6 +3901,7 @@ def main():
                     with col2:
                         reanalyze_clicked = st.button("Reanalyze", key="reanalyze_button")
 
+                    fresh_viewer_results = {}
                     if analyze_clicked or reanalyze_clicked:
                         # NOW sync the selection state from the widget
                         # Get selected questions from the edited dataframe
@@ -3928,42 +3916,20 @@ def main():
                             st.warning("Please select at least one question to analyze.")
                         else:
                             try:
-                                # Set force_recompute based on which button was clicked
-                                st.session_state.force_recompute = reanalyze_clicked
-
-                                # Get current configuration
-                                config = {
-                                    "chunk_size": st.session_state.new_chunk_size,
-                                    "chunk_overlap": st.session_state.new_overlap,
-                                    "top_k": st.session_state.new_top_k,
-                                    "model": st.session_state.get("new_llm_model", st.session_state.llm_model),
-                                    "question_set": st.session_state.new_question_set,
-                                }
-
                                 # Initialize progress display
                                 progress_text = st.empty()
 
-                                # Check if this is a backend resource
-                                is_backend = st.session_state.get("backend_chunks") is not None
-                                backend_uri = st.session_state.get("backend_resource_uri")
-
-                                # Use URN as file_path for backend resources, absolute path string for local files
-                                # This maintains backwards compatibility with SQLite cache
-                                if is_backend and backend_uri:
-                                    analysis_file_path = backend_uri  # URN string
-                                else:
-                                    # Local file - ensure it's absolute path string (backwards compatible)
-                                    analysis_file_path = str(Path(file_path).resolve()) if file_path else file_path
-
                                 if reanalyze_clicked:
-                                    # For reanalysis, skip cache check and analyze all selected questions
                                     progress_text.info(f"Reanalyzing {len(selected_questions)} questions...")
                                     asyncio.run(
-                                        run_analysis(
+                                        analyze_document_and_display(
                                             analyzer,
                                             file_path=analysis_file_path,
+                                            questions=questions,
                                             selected_questions=selected_questions,
-                                            progress_text=progress_text,
+                                            use_llm_scoring=st.session_state.new_llm_scoring,
+                                            single_call=st.session_state.new_batch_scoring,
+                                            force_recompute=True,
                                         )
                                     )
                                 else:
@@ -3976,11 +3942,7 @@ def main():
 
                                     if cached_results:
                                         # Process cached results
-                                        for (
-                                            question_id,
-                                            result,
-                                        ) in cached_results.items():
-                                            st.session_state.results["answers"][question_id] = result
+                                        st.session_state.results["answers"].update(cached_results)
 
                                         # Generate file key for display
                                         file_key = generate_file_key(analysis_file_path, st)
@@ -4016,21 +3978,21 @@ def main():
                                             st.error(f"Error during analysis: {e!s}")
                                             st.exception(e)
 
-                                    # Get final results
-                                    all_results = analyzer.analyzer.cache_manager.get_analysis(
-                                        file_path=str(file_path),
-                                        config=config,
-                                        question_ids=selected_questions,
-                                    )
+                                session_answers = st.session_state.results["answers"]
+                                all_results = {
+                                    question_id: session_answers[question_id]
+                                    for question_id in selected_questions
+                                    if question_id in session_answers
+                                }
 
-                                    # Process all results into dataframes
-                                    if all_results:
-                                        analysis_df, chunks_df = create_analysis_dataframes(all_results)
-                                        file_key = Path(file_path).stem
-                                        display_analysis_results(analysis_df, chunks_df, file_key)
-                                        progress_text.success(f"✓ Analysis complete for {len(selected_questions)} questions")
-                                    else:
-                                        progress_text.error("No results found after analysis")
+                                if all_results:
+                                    fresh_viewer_results = all_results
+                                    analysis_df, chunks_df = create_analysis_dataframes(all_results)
+                                    file_key = Path(file_path).stem
+                                    display_analysis_results(analysis_df, chunks_df, file_key)
+                                    progress_text.success(f"✓ Analysis complete for {len(selected_questions)} questions")
+                                else:
+                                    progress_text.error("No results found after analysis")
 
                             except Exception as e:
                                 logger.error(
@@ -4038,6 +4000,34 @@ def main():
                                     exc_info=True,
                                 )
                                 st.error(f"Error during analysis: {e!s}")
+
+                    try:
+                        viewer_results = _get_pdf_viewer_results(
+                            analysis_file_path,
+                            config,
+                            fresh_viewer_results,
+                            analyzer.analyzer.cache_manager,
+                        )
+                        if viewer_results:
+                            raw_chunks = []
+                        elif is_backend:
+                            raw_chunks = st.session_state.get("backend_chunks") or []
+                        else:
+                            raw_chunks = analyzer.analyzer.cache_manager.get_document_chunks(
+                                file_path=analysis_file_path,
+                                chunk_size=config["chunk_size"],
+                                chunk_overlap=config["chunk_overlap"],
+                            )
+                        display_pdf_viewer(
+                            str(analysis_file_path),
+                            viewer_results,
+                            questions,
+                            analyzer.cache_manager,
+                            raw_chunks,
+                        )
+                    except Exception as e:
+                        logger.error(f"Error displaying PDF viewer: {e!s}", exc_info=True)
+                        st.error(f"Error displaying PDF viewer: {e!s}")
                 else:
                     # Show helpful error message
                     if file_path is None:
