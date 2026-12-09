@@ -385,9 +385,8 @@ class FlowOrchestrator:
             if "top_k" in analysis_config:
                 analyzer.chunk_params["top_k"] = analysis_config["top_k"]
 
-            # Run analysis on all questions
-            all_question_ids = list(analyzer.questions.keys())
-            selected_questions = list(range(1, len(all_question_ids) + 1))
+            # Run analysis on all questions by stable QID
+            selected_questions = list(analyzer.questions.keys())
 
             # Use a temporary file path for cache key
             temp_file_path = f"external_service_{service_id}_{external_request_id}"

@@ -547,7 +547,7 @@ class DocumentAnalyzer:
     async def process_document(
         self,
         file_path: str,
-        selected_questions: List[int],
+        selected_questions: List[str],
         use_llm_scoring: bool = False,
         single_call: bool = True,
         force_recompute: bool = False,
@@ -557,7 +557,7 @@ class DocumentAnalyzer:
 
         Args:
             file_path: Path to document file or URN for backend resources
-            selected_questions: List of question numbers to process
+            selected_questions: Stable question IDs (dict keys), not UI sequence numbers
             use_llm_scoring: Whether to use LLM for chunk scoring
             single_call: Whether to use single LLM call per question
             force_recompute: Whether to force recomputation
@@ -566,7 +566,7 @@ class DocumentAnalyzer:
         try:
             # Add more detailed logging
             logger.info(f"[ANALYSIS] Starting document processing for {file_path}")
-            logger.info(f"[ANALYSIS] Selected questions: {selected_questions}")
+            logger.info(f"[ANALYSIS] Selected question ids: {selected_questions}")
             logger.info(
                 "[ANALYSIS] LLM scoring: %s, Single call: %s, Force recompute: %s",
                 use_llm_scoring,
@@ -660,35 +660,42 @@ class DocumentAnalyzer:
 
             yield {"status": f"Document loaded with {len(chunks)} chunks"}
 
-            # 2. Process each question
-            for question_number in selected_questions:
+            # 2. Process each question by stable QID (no invented {prefix}_{n} keys)
+            for question_id in selected_questions:
+                question_id = str(question_id)
                 try:
-                    logger.info(f"[ANALYSIS] Processing question number {question_number}")
-                    question_data = self.get_question_by_number(question_number)
+                    logger.info(f"[ANALYSIS] Processing question id {question_id}")
+                    question_data = self.get_question_by_id(question_id)
                     if not question_data:
-                        logger.warning(f"[ANALYSIS] Question {question_number} not found")
-                        yield {"error": f"Question {question_number} not found"}
+                        sample = list(self.questions.keys())[:12]
+                        logger.warning(
+                            "[ANALYSIS] Question id %r not found (loaded=%s sample=%s)",
+                            question_id,
+                            len(self.questions),
+                            sample,
+                        )
+                        yield {
+                            "error": (
+                                f"Question id {question_id!r} not found " f"(loaded {len(self.questions)}; sample={sample})"
+                            )
+                        }
                         continue
 
-                    # Use the same prefix extraction logic as get_question_by_number
-                    question_set_mapping = {
-                        "everest": "ev",
-                        "tcfd": "tcfd",
-                        "s4m": "s4m",
-                        "lucia": "lucia",
-                        "climretrieve": "climretr",
+                    question_number = question_data.get("number")
+                    logger.info(
+                        "[ANALYSIS] Question id=%s number=%s set=%s",
+                        question_id,
+                        question_number,
+                        self.question_set,
+                    )
+
+                    yield {
+                        "status": (
+                            f"Processing question {question_id}"
+                            + (f" (#{question_number})" if question_number is not None else "")
+                            + f": {question_data['text'][:50]}..."
+                        )
                     }
-                    question_prefix = question_set_mapping.get(self.question_set, self.question_set)
-                    # If still not found in mapping, try to extract prefix from actual question IDs
-                    if question_prefix == self.question_set and self.questions:
-                        first_qid = next(iter(self.questions.keys()), "")
-                        if first_qid and "_" in first_qid:
-                            question_prefix = first_qid.split("_")[0]
-
-                    question_id = f"{question_prefix}_{question_number}"
-                    logger.info(f"[ANALYSIS] Question ID: {question_id}")
-
-                    yield {"status": f"Processing question {question_number}: {question_data['text'][:50]}..."}
 
                     # 3. Get similar chunks using embeddings with current parameters
                     logger.info(f"[ANALYSIS] Getting similar chunks for question {question_id}")
@@ -700,7 +707,7 @@ class DocumentAnalyzer:
                         logger.info(
                             f"[ANALYSIS] Applying LLM scoring to {len(similar_chunks)} chunks for question {question_id}"
                         )
-                        yield {"status": f"Scoring chunks with LLM for question {question_number}..."}
+                        yield {"status": f"Scoring chunks with LLM for question {question_id}..."}
 
                         try:
                             llm_scores = await self.score_chunk_relevance_batch(
@@ -809,18 +816,20 @@ class DocumentAnalyzer:
 
                     # 8. Yield the result
                     logger.info(f"[ANALYSIS] Yielding result for question {question_id}")
-                    yield {
-                        "question_number": question_number,
+                    payload = {
                         "question_id": question_id,
                         "result": result,
                     }
+                    if question_number is not None:
+                        payload["question_number"] = question_number
+                    yield payload
 
                 except Exception as e:
                     logger.error(
-                        f"[ANALYSIS] Error processing question {question_number}: {e!s}",
+                        f"[ANALYSIS] Error processing question {question_id}: {e!s}",
                         exc_info=True,
                     )
-                    yield {"error": f"Error processing question {question_number}: {e!s}"}
+                    yield {"error": f"Error processing question {question_id}: {e!s}"}
 
         except Exception as e:
             logger.error(f"[ANALYSIS] Error processing document: {e!s}", exc_info=True)
@@ -1132,12 +1141,14 @@ class DocumentAnalyzer:
 
                 questions = {}
                 # Convert the questions list into a structured format
-                for q in config.get("questions", []):
+                for index, q in enumerate(config.get("questions", []), start=1):
                     q_id = q.get("id", "")
                     if q_id:
                         questions[q_id] = {
                             "text": q.get("text", ""),
                             "guidelines": q.get("guidelines", ""),
+                            "id": q_id,
+                            "number": index,  # display order only; analysis uses QID
                         }
                         log_analysis_step(f"Added question {q_id}: {questions[q_id]['text'][:50]}...")
 
@@ -1149,40 +1160,36 @@ class DocumentAnalyzer:
             logger.exception("Full error:")  # This will log the full traceback
             return {}
 
+    def get_question_by_id(self, question_id: str) -> Optional[Dict]:
+        """Resolve a question by its stable QID (loader/dict key). No invented keys."""
+        if not question_id:
+            return None
+        qdata = self.questions.get(question_id)
+        if not isinstance(qdata, dict):
+            return None
+        out = dict(qdata)
+        out.setdefault("id", question_id)
+        return out
+
     def get_question_by_number(self, number: int) -> Optional[Dict]:
-        """Get question data by its number."""
+        """Resolve by UI sequence ``number`` only (display order).
+
+        Does not invent ``{prefix}_{n}`` keys. Prefer ``get_question_by_id`` for analysis.
+        """
         try:
-            # Handle question set to prefix mapping
-            question_set_mapping = {
-                "everest": "ev",
-                "tcfd": "tcfd",
-                "s4m": "s4m",
-                "lucia": "lucia",
-                "climretrieve": "climretr",  # Map climretrieve to climretr shortcut
-            }
-
-            # Get the correct prefix for the question set
-            question_prefix = question_set_mapping.get(self.question_set, self.question_set)
-
-            # If still not found in mapping, try to extract prefix from actual question IDs
-            if question_prefix == self.question_set and self.questions:
-                # Extract prefix from first question ID (e.g., "climretr_1" -> "climretr")
-                first_qid = next(iter(self.questions.keys()), "")
-                if first_qid and "_" in first_qid:
-                    extracted_prefix = first_qid.split("_")[0]
-                    logger.info(
-                        f"[ANALYSIS] Extracted prefix '{extracted_prefix}' from question IDs "
-                        f"(question_set='{self.question_set}')"
-                    )
-                    question_prefix = extracted_prefix
-
-            question_key = f"{question_prefix}_{number}"
-            logger.debug(f"Looking for question {number} with key: {question_key}")
-            logger.debug(f"Available question keys: {list(self.questions.keys())}")
-
-            return self.questions.get(question_key)
+            for qid, qdata in self.questions.items():
+                if isinstance(qdata, dict) and qdata.get("number") == number:
+                    out = dict(qdata)
+                    out.setdefault("id", qid)
+                    return out
+            logger.debug(
+                "No question with number=%s (keys sample=%s)",
+                number,
+                list(self.questions.keys())[:12],
+            )
+            return None
         except Exception as e:
-            logger.error(f"Error getting question {number}: {e!s}")
+            logger.error(f"Error getting question number {number}: {e!s}")
             logger.exception("Full error:")
             return None
 

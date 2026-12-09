@@ -263,12 +263,88 @@ def test_load_questions(analyzer):
     assert "guidelines" in questions["tcfd_1"]
 
 
-def test_get_question_by_number(analyzer):
-    """Test getting question by number"""
-    question = analyzer.get_question_by_number(1)
+def test_get_question_by_id(analyzer):
+    """Analysis resolves questions by stable QID (dict key)."""
+    question = analyzer.get_question_by_id("tcfd_1")
     assert question is not None
     assert question["text"] == "How does the company's board oversee climate-related risks and opportunities?"
+    assert question["id"] == "tcfd_1"
     assert "guidelines" in question
+    assert analyzer.get_question_by_id("missing_qid") is None
+
+
+def test_get_question_by_id_custom_descriptive_qids(analyzer):
+    """Installed custom sets (Actwyser) use descriptive QIDs, not {prefix}_{n}."""
+    DocumentAnalyzer.reset_instance()
+    analyzer = DocumentAnalyzer()
+    analyzer.question_set = "actwyser-november-2026"
+    analyzer.questions = {
+        "vorgelagerte_wertsch_pfungskette__kologie_struktur_interne_fertigung": {
+            "text": "Custom question A",
+            "guidelines": "g",
+            "id": "vorgelagerte_wertsch_pfungskette__kologie_struktur_interne_fertigung",
+            "number": 1,
+        },
+        "osa_custom_beta": {
+            "text": "Custom question B",
+            "guidelines": "",
+            "id": "osa_custom_beta",
+            "number": 2,
+        },
+    }
+    qid = "vorgelagerte_wertsch_pfungskette__kologie_struktur_interne_fertigung"
+    q1 = analyzer.get_question_by_id(qid)
+    assert q1 is not None
+    assert q1["text"] == "Custom question A"
+    assert q1["id"] == qid
+    # Must not invent prefix_n keys
+    assert analyzer.get_question_by_id("actwyser-november-2026_1") is None
+    assert analyzer.get_question_by_id("osa_1") is None
+    DocumentAnalyzer.reset_instance()
+
+
+def test_get_question_by_number_uses_number_field_only(analyzer):
+    """Display-order lookup uses ``number`` only — no {prefix}_{n} invention."""
+    DocumentAnalyzer.reset_instance()
+    analyzer = DocumentAnalyzer()
+    analyzer.question_set = "actwyser-osa"
+    analyzer.questions = {
+        "osa_custom_alpha": {
+            "text": "Custom question A",
+            "guidelines": "g",
+            "id": "osa_custom_alpha",
+            "number": 1,
+        },
+    }
+    q1 = analyzer.get_question_by_number(1)
+    assert q1 is not None
+    assert q1["id"] == "osa_custom_alpha"
+    assert analyzer.get_question_by_number(99) is None
+    DocumentAnalyzer.reset_instance()
+
+
+@pytest.mark.asyncio
+async def test_process_document_reports_missing_qid_descriptively(analyzer, test_env):
+    """Missing QID errors name the id and sample loaded keys (no silent prefix invent)."""
+    test_file = test_env["storage_path"] / "test_report.pdf"
+    test_file.write_bytes(b"%PDF-1.4\n%Test PDF")
+    analyzer.questions = {
+        "real_custom_qid": {"text": "Q?", "guidelines": "", "id": "real_custom_qid", "number": 1},
+    }
+    results = []
+    async for result in analyzer.process_document(
+        str(test_file),
+        selected_questions=["invented_prefix_1"],
+        pre_retrieved_chunks=[{"chunk_text": "x", "chunk_metadata": {}}],
+        force_recompute=True,
+    ):
+        results.append(result)
+        if "error" in result:
+            break
+    errors = [r["error"] for r in results if "error" in r]
+    assert errors
+    assert "invented_prefix_1" in errors[0]
+    assert "real_custom_qid" in errors[0]
 
 
 def test_update_parameters(analyzer):
@@ -407,7 +483,7 @@ def test_process_document_config_with_none_llm(analyzer, test_env):
             results = []
 
             async def collect_results():
-                async for result in analyzer.process_document(str(test_file), [1], force_recompute=True):
+                async for result in analyzer.process_document(str(test_file), ["tcfd_1"], force_recompute=True):
                     results.append(result)
                     # Stop after we see the first error or status
                     if "error" in result or "status" in result:
@@ -455,7 +531,7 @@ async def test_process_document_pre_retrieved_chunks(analyzer, test_env):
         results = []
         async for result in analyzer.process_document(
             str(test_file),
-            selected_questions=[1],
+            selected_questions=["tcfd_1"],
             pre_retrieved_chunks=pre_chunks,
             force_recompute=True,
         ):
@@ -497,7 +573,7 @@ async def test_process_document_s3_url_support(analyzer, test_env):
         results = []
         async for result in analyzer.process_document(
             s3_file_path,
-            selected_questions=[1],
+            selected_questions=["tcfd_1"],
             pre_retrieved_chunks=s3_chunks,
             force_recompute=True,
         ):

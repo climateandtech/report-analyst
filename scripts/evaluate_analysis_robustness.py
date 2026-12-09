@@ -230,13 +230,13 @@ def checkpoint_run(
 async def collect_result(
     analyzer: DocumentAnalyzer,
     pdf_path: Path,
-    question_number: int,
+    question_id: str,
     *,
     individual_chunk_calls: bool,
 ) -> dict[str, Any]:
     async for item in analyzer.process_document(
         file_path=str(pdf_path),
-        selected_questions=[question_number],
+        selected_questions=[str(question_id)],
         use_llm_scoring=True,
         single_call=not individual_chunk_calls,
         force_recompute=True,
@@ -249,7 +249,7 @@ async def collect_result(
             if "error during analysis" in gaps or str(result.get("ANSWER", "")).startswith("Error analyzing document:"):
                 raise RuntimeError(str(result.get("ANSWER") or result.get("GAPS")))
             return result
-    raise RuntimeError(f"No analysis result for {pdf_path.name}, question {question_number}")
+    raise RuntimeError(f"No analysis result for {pdf_path.name}, question {question_id}")
 
 
 async def run_evaluation(args: argparse.Namespace) -> None:
@@ -328,7 +328,7 @@ async def run_evaluation(args: argparse.Namespace) -> None:
                         result = await collect_result(
                             analyzer,
                             pdf_path,
-                            int(question["osa_question_number"]),
+                            str(question["osa_question_id"]),
                             individual_chunk_calls=args.individual_chunk_calls,
                         )
                         context = {
