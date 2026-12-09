@@ -242,55 +242,55 @@ class ReportAnalyzer:
             log_analysis_step(f"Selected questions: {selected_questions}")
             log_analysis_step(f"LLM scoring enabled: {use_llm_scoring}")
 
-            # Update analyzer with the current questions
+            # Update analyzer with the current questions (keys are stable QIDs)
             self.analyzer.questions = questions
+            missing = [qid for qid in selected_questions if qid not in questions]
+            if missing:
+                yield {
+                    "error": (
+                        f"Selected question id(s) not in loaded set: {missing} "
+                        f"(loaded {len(questions)}; sample={list(questions)[:12]})"
+                    )
+                }
+                return
 
-            # Convert selected question IDs to numbers for the analyzer
-            selected_numbers = [questions[q_id]["number"] for q_id in selected_questions]
+            # Framework id for cache/config — never parse descriptive QIDs with split("_")
+            question_set = (
+                getattr(self.analyzer, "question_set", None)
+                or st.session_state.get("last_question_set")
+                or st.session_state.get("current_question_set")
+            )
+            if question_set:
+                self.analyzer.question_set = question_set
 
-            # Get the question set prefix from the first selected question
-            question_set = selected_questions[0].split("_")[0] if selected_questions else "tcfd"
-            self.analyzer.question_set = question_set
-
-            # Pass use_llm_scoring to process_document
             async for result in self.analyzer.process_document(
                 file_path,
-                selected_numbers,
+                selected_questions,
                 use_llm_scoring,
                 single_call,
                 force_recompute,
                 pre_retrieved_chunks=pre_retrieved_chunks,
             ):
-                # Pass through status and error messages
                 if "status" in result or "error" in result:
                     yield result
                     continue
 
-                # Handle results with question_number
-                if "question_number" in result:
-                    question_number = result["question_number"]
-                    question_id = f"{question_set}_{question_number}"
-
-                    # Create a new result with the question_id
-                    new_result = {
-                        "question_id": question_id,
-                        "question_number": question_number,
-                    }
-
-                    # Copy over the result data
-                    if "result" in result:
-                        # If result is nested, extract it
-                        new_result.update(result["result"])
-                    else:
-                        # Otherwise copy all other fields
-                        for key, value in result.items():
-                            if key not in ["question_number"]:
-                                new_result[key] = value
-
-                    yield new_result
-                else:
-                    # If no question_number, just pass through the result
+                question_id = result.get("question_id")
+                if not question_id:
                     yield result
+                    continue
+
+                new_result = {
+                    "question_id": question_id,
+                    "question_number": result.get("question_number") or (questions.get(question_id) or {}).get("number"),
+                }
+                if "result" in result:
+                    new_result.update(result["result"])
+                else:
+                    for key, value in result.items():
+                        if key not in ("question_id", "question_number"):
+                            new_result[key] = value
+                yield new_result
 
         except Exception as e:
             log_analysis_step(f"Critical error during analysis: {e!s}", "error")
@@ -299,13 +299,13 @@ class ReportAnalyzer:
     def process_document(
         self,
         file_path: str,
-        selected_questions: List[int] | None = None,
+        selected_questions: List[str] | None = None,
         use_llm_scoring: bool = False,
         single_call: bool = True,
         force_recompute: bool = False,
         pre_retrieved_chunks: Optional[List[Dict[str, Any]]] = None,
     ):
-        """Delegate to the analyzer's process_document method"""
+        """Delegate to the analyzer's process_document method (QIDs, not UI numbers)."""
         return self.analyzer.process_document(
             file_path, selected_questions, use_llm_scoring, single_call, force_recompute, pre_retrieved_chunks
         )
@@ -493,7 +493,17 @@ async def analyze_document_and_display(
     """Analyze document and display results as they come in"""
     try:
         selected_questions_list = list(selected_questions) if selected_questions else []
-        question_set = selected_questions_list[0].split("_")[0] if selected_questions_list else "tcfd"
+        question_set = (
+            getattr(report_analyzer.analyzer, "question_set", None)
+            or st.session_state.get("last_question_set")
+            or st.session_state.get("current_question_set")
+            or st.session_state.get("question_set")
+        )
+        if not question_set:
+            yield_err = "No question set selected (last_question_set / analyzer.question_set empty)"
+            log_analysis_step(yield_err, "error")
+            st.error(yield_err)
+            return
 
         # Use the helper function to generate file key
         file_key = generate_file_key(file_path, st)
