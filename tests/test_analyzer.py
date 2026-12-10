@@ -271,6 +271,7 @@ def test_get_question_by_id(analyzer):
     assert question["id"] == "tcfd_1"
     assert "guidelines" in question
     assert analyzer.get_question_by_id("missing_qid") is None
+    assert analyzer.get_question_by_id("") is None
 
 
 def test_get_question_by_id_custom_descriptive_qids(analyzer):
@@ -345,6 +346,50 @@ async def test_process_document_reports_missing_qid_descriptively(analyzer, test
     assert errors
     assert "invented_prefix_1" in errors[0]
     assert "real_custom_qid" in errors[0]
+
+
+@pytest.mark.asyncio
+async def test_process_document_yields_question_number_when_present(analyzer, test_env):
+    """Successful QID analysis includes display number when questions carry it."""
+    from unittest.mock import AsyncMock, Mock, patch
+
+    test_file = test_env["storage_path"] / "test_report.pdf"
+    test_file.write_bytes(b"%PDF-1.4\n%Test PDF")
+    analyzer.questions = {
+        "custom_qid": {"text": "Q?", "guidelines": "", "id": "custom_qid", "number": 7},
+    }
+    mock_llm = Mock()
+    mock_llm.model = "gpt-4o-mini"
+    analyzer.llm = mock_llm
+    with patch.object(
+        analyzer,
+        "_analyze_chunks",
+        new=AsyncMock(return_value={"ANSWER": "Yes", "SCORE": 1, "EVIDENCE": [], "GAPS": [], "SOURCES": [], "chunks": []}),
+    ):
+        with patch.object(
+            analyzer,
+            "_get_similar_chunks",
+            new=AsyncMock(return_value=[{"text": "c", "metadata": {}, "score": 1}]),
+        ):
+            with patch.object(analyzer.cache_manager, "save_analysis", return_value=None):
+                with patch.object(
+                    analyzer,
+                    "score_chunk_relevance_batch",
+                    new=AsyncMock(return_value=[0.9]),
+                ):
+                    out = []
+                    async for item in analyzer.process_document(
+                        str(test_file),
+                        selected_questions=["custom_qid"],
+                        use_llm_scoring=True,
+                        force_recompute=True,
+                        pre_retrieved_chunks=[{"chunk_text": "c", "chunk_metadata": {}}],
+                    ):
+                        out.append(item)
+    assert any(i.get("status", "").startswith("Scoring chunks") for i in out)
+    hits = [i for i in out if i.get("question_id") == "custom_qid"]
+    assert hits
+    assert hits[0].get("question_number") == 7
 
 
 def test_update_parameters(analyzer):
