@@ -242,23 +242,24 @@ class ReportAnalyzer:
             log_analysis_step(f"Selected questions: {selected_questions}")
             log_analysis_step(f"LLM scoring enabled: {use_llm_scoring}")
 
+            from report_analyst.core.analysis_question_ids import (
+                map_process_document_result,
+                missing_question_ids_error,
+                missing_selected_question_ids,
+                resolve_framework_question_set,
+            )
+
             # Update analyzer with the current questions (keys are stable QIDs)
             self.analyzer.questions = questions
-            missing = [qid for qid in selected_questions if qid not in questions]
+            missing = missing_selected_question_ids(questions, selected_questions)
             if missing:
-                yield {
-                    "error": (
-                        f"Selected question id(s) not in loaded set: {missing} "
-                        f"(loaded {len(questions)}; sample={list(questions)[:12]})"
-                    )
-                }
+                yield missing_question_ids_error(missing, questions)
                 return
 
-            # Framework id for cache/config — never parse descriptive QIDs with split("_")
-            question_set = (
-                getattr(self.analyzer, "question_set", None)
-                or st.session_state.get("last_question_set")
-                or st.session_state.get("current_question_set")
+            question_set = resolve_framework_question_set(
+                getattr(self.analyzer, "question_set", None),
+                last_question_set=st.session_state.get("last_question_set"),
+                current_question_set=st.session_state.get("current_question_set"),
             )
             if question_set:
                 self.analyzer.question_set = question_set
@@ -271,26 +272,7 @@ class ReportAnalyzer:
                 force_recompute,
                 pre_retrieved_chunks=pre_retrieved_chunks,
             ):
-                if "status" in result or "error" in result:
-                    yield result
-                    continue
-
-                question_id = result.get("question_id")
-                if not question_id:
-                    yield result
-                    continue
-
-                new_result = {
-                    "question_id": question_id,
-                    "question_number": result.get("question_number") or (questions.get(question_id) or {}).get("number"),
-                }
-                if "result" in result:
-                    new_result.update(result["result"])
-                else:
-                    for key, value in result.items():
-                        if key not in ("question_id", "question_number"):
-                            new_result[key] = value
-                yield new_result
+                yield map_process_document_result(result, questions)
 
         except Exception as e:
             log_analysis_step(f"Critical error during analysis: {e!s}", "error")
@@ -492,12 +474,14 @@ async def analyze_document_and_display(
 ):
     """Analyze document and display results as they come in"""
     try:
+        from report_analyst.core.analysis_question_ids import resolve_framework_question_set
+
         selected_questions_list = list(selected_questions) if selected_questions else []
-        question_set = (
-            getattr(report_analyzer.analyzer, "question_set", None)
-            or st.session_state.get("last_question_set")
-            or st.session_state.get("current_question_set")
-            or st.session_state.get("question_set")
+        question_set = resolve_framework_question_set(
+            getattr(report_analyzer.analyzer, "question_set", None),
+            last_question_set=st.session_state.get("last_question_set"),
+            current_question_set=st.session_state.get("current_question_set"),
+            session_question_set=st.session_state.get("question_set"),
         )
         if not question_set:
             yield_err = "No question set selected (last_question_set / analyzer.question_set empty)"
