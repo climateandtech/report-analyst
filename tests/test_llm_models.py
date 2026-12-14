@@ -71,3 +71,18 @@ def test_models_for_api_respects_openai_env(monkeypatch):
     monkeypatch.setenv("OPENAI_MODELS", "gpt-5.4-mini,gpt-4o-mini")
     rows = llm_models.get_models_for_api(include_gemini=False)
     assert [row["id"] for row in rows] == ["gpt-5.4-mini", "gpt-4o-mini"]
+
+
+def test_openai_context_window_override_for_gpt_54_mini():
+    assert llm_models.openai_context_window_override("gpt-5.4-mini") == 400_000
+
+
+def test_openai_model_runtime_ready_includes_gpt_54_mini(monkeypatch):
+    from llama_index.llms.openai import utils as openai_utils
+
+    def _raise(_model: str) -> int:
+        raise ValueError("Unknown model")
+
+    monkeypatch.setattr(openai_utils, "openai_modelname_to_contextsize", _raise)
+    assert llm_models.openai_model_known_to_llamaindex("gpt-5.4-mini") is True
+    assert llm_models.openai_model_known_to_llamaindex("gpt-5.4-unknown") is False

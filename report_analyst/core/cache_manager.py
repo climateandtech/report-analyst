@@ -17,6 +17,19 @@ from .database_schema import indexes, metadata, source_annotations, source_tags
 
 logger = logging.getLogger(__name__)
 
+# UI / analyzer question_set name -> value stored in analysis_cache.question_set
+QUESTION_SET_CACHE_ALIASES: dict[str, str] = {
+    "everest": "ev",
+    "tcfd": "tcfd",
+    "s4m": "s4m",
+    "lucia": "lucia",
+    "climretrieve": "climretr",
+}
+
+
+def cache_question_set_id(question_set: str) -> str:
+    return QUESTION_SET_CACHE_ALIASES.get(question_set, question_set)
+
 
 class CacheManager:
     def __init__(self, db_path: str | None = None, database_url: str | None = None):
@@ -626,15 +639,7 @@ class CacheManager:
         """
         try:
             with self.db_manager.get_connection() as conn:
-                # Map question set to database identifier (same mapping as in save_analysis)
-                question_set_mapping = {
-                    "everest": "ev",
-                    "tcfd": "tcfd",
-                    "s4m": "s4m",
-                    "lucia": "lucia",
-                    "climretrieve": "climretr",  # Map climretrieve to climretr shortcut
-                }
-                db_question_set = question_set_mapping.get(config["question_set"], config["question_set"])
+                db_question_set = cache_question_set_id(config["question_set"])
 
                 # First get the analysis results from the cache table
                 query = """

@@ -9,6 +9,8 @@ from llama_index.llms.google_genai import GoogleGenAI
 # LlamaIndex LLM imports
 from llama_index.llms.openai import OpenAI
 
+from report_analyst.core.llm_models import openai_context_window_override
+
 # Setup logging
 logger = logging.getLogger(__name__)
 
@@ -36,12 +38,17 @@ def get_llm(model_name: str, cache_dir: Optional[str] = None, **kwargs) -> Any:
             logger.error(f"Cannot initialize OpenAI model '{model_name}' - OPENAI_API_KEY environment variable is not set")
             raise ValueError("OPENAI_API_KEY environment variable is required for OpenAI models")
 
+        openai_kwargs = dict(kwargs)
+        context_window = openai_context_window_override(model_name)
+        if context_window is not None:
+            openai_kwargs.setdefault("context_window", context_window)
+
         return OpenAI(
             model=model_name,
             api_key=api_key,
             api_base=os.getenv("OPENAI_API_BASE"),
             cache_dir=cache_dir,
-            **kwargs,
+            **openai_kwargs,
         )
 
     # Gemini models

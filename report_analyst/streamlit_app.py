@@ -88,6 +88,7 @@ logger.info(f"Added {current_dir} to Python path")
 
 # Keep relative imports
 from report_analyst.core.analyzer import DocumentAnalyzer, compute_file_hash
+from report_analyst.core.cache_manager import cache_question_set_id
 from report_analyst.core.api_key_manager import APIKeyManager
 from report_analyst.core.dataframe_manager import (
     create_analysis_dataframes,
@@ -1031,15 +1032,7 @@ def display_consolidated_results(analyzer, question_set, file_path=None, selecte
     """
     try:
         # Create mapping from question set names to database identifiers
-        question_set_mapping = {
-            "tcfd": "tcfd",
-            "s4m": "s4m",
-            "lucia": "lucia",
-            "everest": "ev",  # Everest questions use 'ev_' prefix, so database stores as 'ev'
-        }
-
-        # Get the database identifier for the selected question set
-        db_question_set = question_set_mapping.get(question_set, question_set)
+        db_question_set = cache_question_set_id(question_set)
         logger.info(f"Mapping question set '{question_set}' to database identifier '{db_question_set}'")
 
         # Get all available cache configurations
@@ -4372,15 +4365,7 @@ def main():
             file_configs = {}
             if selected_set:
                 # Create mapping from question set names to database identifiers
-                question_set_mapping = {
-                    "tcfd": "tcfd",
-                    "s4m": "s4m",
-                    "lucia": "lucia",
-                    "everest": "ev",
-                }
-
-                # Get the database identifier for the selected question set
-                db_question_set = question_set_mapping.get(selected_set, selected_set)
+                db_question_set = cache_question_set_id(selected_set)
 
                 # Get all available cache configurations
                 cache_configs = analyzer.analyzer.cache_manager.check_cache_status()
