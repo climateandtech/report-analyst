@@ -31,6 +31,30 @@ def cache_question_set_id(question_set: str) -> str:
     return QUESTION_SET_CACHE_ALIASES.get(question_set, question_set)
 
 
+def group_cached_file_configs(
+    cache_manager: "CacheManager", question_set: str
+) -> dict[str, list[dict[str, Any]]]:
+    """Group analysis_cache rows by file_path for a UI question set name."""
+    db_question_set = cache_question_set_id(question_set)
+    file_configs: dict[str, list[dict[str, Any]]] = {}
+    for config in cache_manager.check_cache_status() or []:
+        if len(config) != 6:
+            continue
+        file_path, chunk_size, chunk_overlap, top_k, model, qs = config
+        if qs != db_question_set:
+            continue
+        file_configs.setdefault(file_path, []).append(
+            {
+                "chunk_size": chunk_size,
+                "chunk_overlap": chunk_overlap,
+                "top_k": top_k,
+                "model": model,
+                "question_set": qs,
+            }
+        )
+    return file_configs
+
+
 class CacheManager:
     def __init__(self, db_path: str | None = None, database_url: str | None = None):
         """
