@@ -153,6 +153,7 @@ def test_consolidated_results_display(streamlit_app_path):
     at = AppTest.from_file(streamlit_app_path)
     # Navigate to All Results page
     at.session_state["nav_page"] = "All Results"
+    at.session_state["consolidated_set"] = "tcfd"
     at.run(timeout=10)
 
     # Check that we're on the All Results page

@@ -31,3 +31,9 @@ def test_get_llm_requires_google_api_key(monkeypatch):
 
     with pytest.raises(ValueError, match="GOOGLE_API_KEY"):
         llm_providers.get_llm("gemini-2.5-flash")
+
+
+def test_get_llm_openai_gpt_54_mini_initializes(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+    llm = llm_providers.get_llm("gpt-5.4-mini", temperature=0.1)
+    assert llm.metadata.context_window == 400_000

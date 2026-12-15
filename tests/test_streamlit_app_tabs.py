@@ -57,11 +57,21 @@ def test_upload_new_tab(streamlit_app_path):
     assert not at.exception
 
 
+def test_all_results_page_groups_cached_configs(streamlit_app_path):
+    at = AppTest.from_file(streamlit_app_path)
+    at.session_state["nav_page"] = "All Results"
+    at.session_state["consolidated_set"] = "tcfd"
+    at.run(timeout=15)
+    assert not at.exception
+
+
 def test_consolidated_results_tab(streamlit_app_path):
     """Test All Results page functionality (previously called Consolidated Results)"""
     at = AppTest.from_file(streamlit_app_path)
     # Navigate to All Results page
     at.session_state["nav_page"] = "All Results"
+    if "consolidated_set" not in at.session_state:
+        at.session_state["consolidated_set"] = "tcfd"
     at.run(timeout=10)
 
     # Check that we're on the All Results page

@@ -17,6 +17,43 @@ from .database_schema import indexes, metadata, source_annotations, source_tags
 
 logger = logging.getLogger(__name__)
 
+# UI / analyzer question_set name -> value stored in analysis_cache.question_set
+QUESTION_SET_CACHE_ALIASES: dict[str, str] = {
+    "everest": "ev",
+    "tcfd": "tcfd",
+    "s4m": "s4m",
+    "lucia": "lucia",
+    "climretrieve": "climretr",
+}
+
+
+def cache_question_set_id(question_set: str) -> str:
+    return QUESTION_SET_CACHE_ALIASES.get(question_set, question_set)
+
+
+def group_cached_file_configs(
+    cache_manager: "CacheManager", question_set: str
+) -> dict[str, list[dict[str, Any]]]:
+    """Group analysis_cache rows by file_path for a UI question set name."""
+    db_question_set = cache_question_set_id(question_set)
+    file_configs: dict[str, list[dict[str, Any]]] = {}
+    for config in cache_manager.check_cache_status() or []:
+        if len(config) != 6:
+            continue
+        file_path, chunk_size, chunk_overlap, top_k, model, qs = config
+        if qs != db_question_set:
+            continue
+        file_configs.setdefault(file_path, []).append(
+            {
+                "chunk_size": chunk_size,
+                "chunk_overlap": chunk_overlap,
+                "top_k": top_k,
+                "model": model,
+                "question_set": qs,
+            }
+        )
+    return file_configs
+
 
 class CacheManager:
     def __init__(self, db_path: str | None = None, database_url: str | None = None):
@@ -626,15 +663,7 @@ class CacheManager:
         """
         try:
             with self.db_manager.get_connection() as conn:
-                # Map question set to database identifier (same mapping as in save_analysis)
-                question_set_mapping = {
-                    "everest": "ev",
-                    "tcfd": "tcfd",
-                    "s4m": "s4m",
-                    "lucia": "lucia",
-                    "climretrieve": "climretr",  # Map climretrieve to climretr shortcut
-                }
-                db_question_set = question_set_mapping.get(config["question_set"], config["question_set"])
+                db_question_set = cache_question_set_id(config["question_set"])
 
                 # First get the analysis results from the cache table
                 query = """

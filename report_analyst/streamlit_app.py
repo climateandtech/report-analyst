@@ -89,13 +89,15 @@ logger.info(f"Added {current_dir} to Python path")
 # Keep relative imports
 from report_analyst.core.analyzer import DocumentAnalyzer, compute_file_hash
 from report_analyst.core.api_key_manager import APIKeyManager
+from report_analyst.core.cache_manager import cache_question_set_id, group_cached_file_configs
 from report_analyst.core.dataframe_manager import (
     create_analysis_dataframes,
 )
 from report_analyst.core.llm_models import (
+    DEFAULT_OPENAI_MODELS,
     get_default_llm_model,
     get_gemini_models,
-    get_openai_models,
+    get_usable_openai_models,
 )
 from report_analyst.core.prompt_manager import PromptManager
 from report_analyst.core.question_loader import get_question_loader
@@ -113,20 +115,27 @@ logger.info("Loaded environment variables")
 # Initialize question loader
 question_loader = get_question_loader()
 
-# Model lists — defaults include GPT-5.4 + Gemini 3.x; override via OPENAI_MODELS / GEMINI_MODELS
-OPENAI_MODELS = get_openai_models()
 GEMINI_MODELS = get_gemini_models()
 DEFAULT_LLM_MODEL = get_default_llm_model()
 
 
+def _session_openai_api_key(st) -> str | None:
+    return APIKeyManager.get_api_key("OPENAI_API_KEY", st.session_state)
+
+
+def _first_openai_model_for_ui(st) -> str:
+    usable = get_usable_openai_models(openai_api_key=_session_openai_api_key(st))
+    return usable[0] if usable else DEFAULT_OPENAI_MODELS[0]
+
+
 def get_available_llm_models() -> List[str]:
     """Return models for providers that currently have API keys."""
-    has_openai_key = APIKeyManager.is_configured_key(os.getenv("OPENAI_API_KEY"))
+    has_openai_key = APIKeyManager.is_configured_key(_session_openai_api_key(st) or os.getenv("OPENAI_API_KEY"))
     has_google_key = APIKeyManager.is_configured_key(os.getenv("GOOGLE_API_KEY"))
 
     available_models = []
     if has_openai_key:
-        available_models.extend(OPENAI_MODELS)
+        available_models.extend(get_usable_openai_models(openai_api_key=_session_openai_api_key(st)))
     if has_google_key:
         available_models.extend(GEMINI_MODELS)
 
@@ -1031,15 +1040,7 @@ def display_consolidated_results(analyzer, question_set, file_path=None, selecte
     """
     try:
         # Create mapping from question set names to database identifiers
-        question_set_mapping = {
-            "tcfd": "tcfd",
-            "s4m": "s4m",
-            "lucia": "lucia",
-            "everest": "ev",  # Everest questions use 'ev_' prefix, so database stores as 'ev'
-        }
-
-        # Get the database identifier for the selected question set
-        db_question_set = question_set_mapping.get(question_set, question_set)
+        db_question_set = cache_question_set_id(question_set)
         logger.info(f"Mapping question set '{question_set}' to database identifier '{db_question_set}'")
 
         # Get all available cache configurations
@@ -1050,23 +1051,7 @@ def display_consolidated_results(analyzer, question_set, file_path=None, selecte
             st.warning("No stored analyses found")
             return
 
-        # Group configurations by file
-        file_configs = {}
-        for config in cache_configs:
-            if len(config) == 6:  # Full config row from cache_status
-                file_path, chunk_size, chunk_overlap, top_k, model, qs = config
-                if qs == db_question_set:  # Only show configs for selected question set using database identifier
-                    if file_path not in file_configs:
-                        file_configs[file_path] = []
-                    file_configs[file_path].append(
-                        {
-                            "chunk_size": chunk_size,
-                            "chunk_overlap": chunk_overlap,
-                            "top_k": top_k,
-                            "model": model,
-                            "question_set": qs,
-                        }
-                    )
+        file_configs = group_cached_file_configs(analyzer.analyzer.cache_manager, question_set)
 
         if not file_configs:
             st.warning(f"No stored results found for question set: {question_set}")
@@ -1427,7 +1412,7 @@ def get_current_settings(st) -> dict:
     # Get first question set as default
     default_set = next(iter(question_sets.keys()))
     available_models = get_available_llm_models()
-    default_model = available_models[0] if available_models else OPENAI_MODELS[0]
+    default_model = available_models[0] if available_models else _first_openai_model_for_ui(st)
 
     # Ensure LLM scoring setting is synced
     if "new_llm_scoring" in st.session_state:
@@ -1466,9 +1451,9 @@ def update_analyzer_parameters():
     if llm_model.startswith("gemini-") and not APIKeyManager.is_configured_key(os.getenv("GOOGLE_API_KEY")):
         # If somehow a Gemini model was selected but no API key exists
         logger.error(f"Attempt to use Gemini model '{llm_model}' without API key")
-        st.error(f"Cannot use {llm_model} - No Google API key is set. Defaulting to {OPENAI_MODELS[0]}.")
+        st.error(f"Cannot use {llm_model} - No Google API key is set. Defaulting to {_first_openai_model_for_ui(st)}.")
         # Reset to default OpenAI model
-        llm_model = OPENAI_MODELS[0]
+        llm_model = _first_openai_model_for_ui(st)
         st.session_state.new_llm_model = llm_model
     elif llm_model.startswith("gpt-") and not APIKeyManager.is_configured_key(os.getenv("OPENAI_API_KEY")):
         logger.error(f"Attempt to use OpenAI model '{llm_model}' without API key")
@@ -4368,41 +4353,11 @@ def main():
                         if selected_set and selected_set in question_sets:
                             st.caption(question_sets[selected_set]["description"])
 
-            # Get file configs if question set is selected
-            file_configs = {}
+            file_configs = (
+                group_cached_file_configs(analyzer.analyzer.cache_manager, selected_set) if selected_set else {}
+            )
+
             if selected_set:
-                # Create mapping from question set names to database identifiers
-                question_set_mapping = {
-                    "tcfd": "tcfd",
-                    "s4m": "s4m",
-                    "lucia": "lucia",
-                    "everest": "ev",
-                }
-
-                # Get the database identifier for the selected question set
-                db_question_set = question_set_mapping.get(selected_set, selected_set)
-
-                # Get all available cache configurations
-                cache_configs = analyzer.analyzer.cache_manager.check_cache_status()
-
-                # Group configurations by file for the selected question set
-                if cache_configs:
-                    for config in cache_configs:
-                        if len(config) == 6:
-                            file_path, chunk_size, chunk_overlap, top_k, model, qs = config
-                            if qs == db_question_set:
-                                if file_path not in file_configs:
-                                    file_configs[file_path] = []
-                                file_configs[file_path].append(
-                                    {
-                                        "chunk_size": chunk_size,
-                                        "chunk_overlap": chunk_overlap,
-                                        "top_k": top_k,
-                                        "model": model,
-                                        "question_set": qs,
-                                    }
-                                )
-
                 with col2:
                     # Report selector in green container
                     if file_configs:

@@ -80,11 +80,11 @@ jsonschema-specifications==2024.10.1
 kiwisolver==1.4.8
 kubernetes==32.0.0
 langsmith==0.8.18
-llama-index-core==0.13.6
-llama-index-embeddings-openai==0.5.2
+llama-index-core==0.14.26
+llama-index-embeddings-openai==0.8.0
 llama-index-llms-google-genai==0.3.1
-llama-index-llms-openai==0.5.6
-llama-index-readers-file==0.5.6
+llama-index-llms-openai==0.9.1
+llama-index-readers-file==0.8.0
 lxml==6.1.0
 Mako==1.4.2
 Markdown==3.8.1
@@ -107,7 +107,7 @@ nltk==3.10.4
 numpy==1.26.4
 oauthlib==4.0.1
 onnxruntime==1.20.1
-openai==1.81.0
+openai==3.68.0
 openpyxl==3.1.5
 openinference-instrumentation==0.1.23
 openinference-instrumentation-langchain==0.1.35
