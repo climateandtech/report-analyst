@@ -39,7 +39,7 @@ durationpy==0.9
 faiss-cpu==1.12.0
 fastapi==0.139.2
 ffmpy==0.5.0
-filelock==4.2.1
+filelock==4.3.0
 filetype==1.2.0
 flake8==7.1.2
 flatbuffers==25.1.24
@@ -112,7 +112,7 @@ openpyxl==3.1.5
 openinference-instrumentation==0.1.23
 openinference-instrumentation-langchain==0.1.35
 openinference-semantic-conventions==0.1.14
-orjson==3.11.6
+orjson==3.13.0
 overrides==7.7.0
 packaging==23.2
 pandas==2.2.3
